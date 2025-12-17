@@ -1,0 +1,565 @@
+package com.voiceassistant.gui;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+
+import com.voiceassistant.VoiceAssistant;
+
+import javafx.application.Platform;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.text.Font;
+import javafx.scene.text.FontWeight;
+import javafx.scene.web.WebEngine;
+import javafx.scene.web.WebView;
+import javafx.stage.Stage;
+
+/**
+ * AssistantGUI - JavaFX GUI for Voice Assistant
+ * Uses VOSK for 100% offline, private speech recognition
+ */
+public class AssistantGUI {
+    private final VoiceAssistant assistant;
+    private Stage primaryStage;
+    
+    // UI Components
+    private TextArea conversationArea;
+    private TextField inputField;
+    private Button sendButton;
+    private Button voiceButton;
+    private Label statusLabel;
+    private Label modeLabel;
+    private TextArea reminderArea;
+    
+    // Voice recognition state
+    private boolean isListening = false;
+    
+    public AssistantGUI(VoiceAssistant assistant) {
+        this.assistant = assistant;
+    }
+    
+    /**
+     * Start the GUI
+     */
+    public void start(Stage stage) {
+        this.primaryStage = stage;
+        primaryStage.setTitle("Hybrid Voice Assistant");
+        
+        // Main layout
+        BorderPane root = new BorderPane();
+        root.setPadding(new Insets(10));
+        root.setStyle("-fx-background-color: #f5f5f5;");
+        
+        // Top: Header
+        VBox header = createHeader();
+        root.setTop(header);
+        
+        // Center: Conversation and Reminders
+        HBox centerContent = createCenterContent();
+        root.setCenter(centerContent);
+        
+        // Bottom: Input area
+        VBox inputArea = createInputArea();
+        root.setBottom(inputArea);
+        
+        // Create scene
+        Scene scene = new Scene(root, 900, 600);
+        primaryStage.setScene(scene);
+        primaryStage.show();
+        
+        // Initialize
+        addMessage("System", "Voice Assistant initialized. How can I help you?", "#4CAF50");
+        addMessage("System", "🎤 Using VOSK offline speech recognition (100% private)", "#2196F3");
+        updateStatus("Ready", "#4CAF50");
+    }
+    
+    /**
+     * Initialize Web Speech API
+     */
+    private void initializeWebSpeech() {
+        webView = new WebView();
+        webEngine = webView.getEngine();
+        webEngine.setJavaScriptEnabled(true);
+        
+        // Load HTML with Web Speech API
+        String html = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Web Speech API</title>
+</head>
+<body>
+<script>
+    // Check if Web Speech API is available
+    window.SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var recognition = null;
+    var isSupported = false;
+    
+    if (window.SpeechRecognition) {
+        recognition = new SpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.lang = 'en-US';
+        recognition.maxAlternatives = 3;
+        isSupported = true;
+        
+        // Event handlers
+        recognition.onstart = function() {
+            console.log('Speech recognition started');
+            window.javaCallback.onStart();
+        };
+        
+        recognition.onresult = function(event) {
+            var interim = '';
+            var final = '';
+            
+            for (var i = event.resultIndex; i < event.results.length; i++) {
+                var transcript = event.results[i][0].transcript;
+                
+                if (event.results[i].isFinal) {
+                    final += transcript;
+                } else {
+                    interim += transcript;
+                }
+            }
+            
+            if (interim) {
+                window.javaCallback.onPartialResult(interim);
+            }
+            if (final) {
+                window.javaCallback.onFinalResult(final);
+            }
+        };
+        
+        recognition.onerror = function(event) {
+            console.error('Speech recognition error:', event.error);
+            window.javaCallback.onError(event.error);
+        };
+        
+        recognition.onend = function() {
+            console.log('Speech recognition ended');
+            window.javaCallback.onEnd();
+        };
+    }
+    
+    function startRecognition() {
+        if (recognition && isSupported) {
+            try {
+                recognition.start();
+                return true;
+            } catch (e) {
+                console.error('Error starting recognition:', e);
+                return false;
+            }
+        }
+        return false;
+    }
+    
+    function stopRecognition() {
+        if (recognition) {
+            recognition.stop();
+        }
+    }
+    
+    function isWebSpeechSupported() {
+        return isSupported;
+    }
+</script>
+</body>
+</html>
+        """;
+        
+        webEngine.loadContent(html);
+        
+        // Wait for page to load
+        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
+            if (newState == javafx.concurrent.Worker.State.SUCCEEDED) {
+                try {
+                    // Simple callback object creation
+                    webEngine.executeScript(
+                        "window.javaCallback = {" +
+                        "  onStart: function() { console.log('onStart called'); }," +
+                        "  onPartialResult: function(text) { console.log('Partial: ' + text); }," +
+                        "  onFinalResult: function(text) { console.log('Final: ' + text); }," +
+                        "  onError: function(error) { console.log('Error: ' + error); }," +
+                        "  onEnd: function() { console.log('onEnd called'); }" +
+                        "};"
+                    );
+                    
+                    System.out.println("✅ Web Speech API bridge initialized");
+                } catch (Exception e) {
+                    System.err.println("⚠️ Failed to initialize Web Speech callbacks: " + e.getMessage());
+                }
+            }
+        });
+    }
+    
+    /**
+     * Check if Web Speech API is available - ONLY CHECK ONCE
+     */
+    private void checkWebSpeechAvailability() {
+        if (webSpeechCheckDone) {
+            return; // Already checked
+        }
+        
+        webSpeechCheckDone = true;
+        
+        Platform.runLater(() -> {
+            try {
+                Thread.sleep(1000); // Wait for page to load
+                Boolean supported = (Boolean) webEngine.executeScript("isWebSpeechSupported()");
+                useWebSpeech = supported != null && supported;
+                
+                if (useWebSpeech) {
+                    System.out.println("✅ Web Speech API is AVAILABLE (will use when online)");
+                    addMessage("System", "🌐 Web Speech API detected - High accuracy mode enabled!", "#4CAF50");
+                } else {
+                    System.out.println("ℹ️  Web Speech API not available in JavaFX WebView - using VOSK for all recognition");
+                    addMessage("System", "🤖 Using VOSK offline speech recognition", "#2196F3");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                useWebSpeech = false;
+            } catch (Exception e) {
+                // Silently fall back to VOSK
+                useWebSpeech = false;
+            }
+        });
+    }
+    
+    /**
+     * JavaScript callback class
+     */
+    public class WebSpeechCallback {
+        public void onStart() {
+            Platform.runLater(() -> {
+                System.out.println("🎤 Web Speech API: Recording started");
+                updateStatus("🌐 Listening (Web Speech API)...", "#FF5722");
+            });
+        }
+        
+        public void onPartialResult(String text) {
+            Platform.runLater(() -> {
+                System.out.println("🔊 Partial: " + text);
+                updateStatus("🔊 " + text, "#FF9800");
+            });
+        }
+        
+        public void onFinalResult(String text) {
+            Platform.runLater(() -> {
+                System.out.println("✅ Final: " + text);
+                isListening = false;
+                voiceButton.setText("🎤 Voice");
+                voiceButton.setStyle("-fx-background-color: #FF5722; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+                updateStatus("Processing...", "#2196F3");
+                
+                if (text != null && !text.trim().isEmpty()) {
+                    processCommand(text);
+                } else {
+                    addMessage("System", "No speech recognized", "#f44336");
+                    updateStatus("Ready", "#4CAF50");
+                }
+            });
+        }
+        
+        public void onError(String error) {
+            Platform.runLater(() -> {
+                System.err.println("❌ Web Speech API error: " + error);
+                isListening = false;
+                voiceButton.setText("🎤 Voice");
+                voiceButton.setStyle("-fx-background-color: #FF5722; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+                
+                // Fallback to VOSK on error
+                if (error.contains("no-speech") || error.contains("network")) {
+                    addMessage("System", "Web Speech API failed, trying VOSK...", "#FF9800");
+                    handleVoiceCommandWithVOSK();
+                } else {
+                    addMessage("System", "Speech recognition error: " + error, "#f44336");
+                    updateStatus("Ready", "#4CAF50");
+                }
+            });
+        }
+        
+        public void onEnd() {
+            Platform.runLater(() -> {
+                System.out.println("🔇 Web Speech API: Recording ended");
+                if (isListening) {
+                    isListening = false;
+                    voiceButton.setText("🎤 Voice");
+                    voiceButton.setStyle("-fx-background-color: #FF5722; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+                }
+            });
+        }
+    }
+    
+    /**
+     * Create header section
+     */
+    private VBox createHeader() {
+        VBox header = new VBox(10);
+        header.setPadding(new Insets(10));
+        header.setStyle("-fx-background-color: #2196F3; -fx-background-radius: 5;");
+        
+        Label titleLabel = new Label("🎤 Hybrid Voice Assistant");
+        titleLabel.setFont(Font.font("Arial", FontWeight.BOLD, 24));
+        titleLabel.setTextFill(Color.WHITE);
+        
+        HBox statusBox = new HBox(20);
+        statusBox.setAlignment(Pos.CENTER_LEFT);
+        
+        statusLabel = new Label("Status: Initializing...");
+        statusLabel.setFont(Font.font("Arial", 14));
+        statusLabel.setTextFill(Color.WHITE);
+        
+        modeLabel = new Label("Mode: OFFLINE");
+        modeLabel.setFont(Font.font("Arial", FontWeight.BOLD, 14));
+        modeLabel.setTextFill(Color.YELLOW);
+        
+        statusBox.getChildren().addAll(statusLabel, modeLabel);
+        header.getChildren().addAll(titleLabel, statusBox);
+        
+        return header;
+    }
+    
+    /**
+     * Create center content (conversation + reminders)
+     */
+    private HBox createCenterContent() {
+        HBox centerBox = new HBox(10);
+        centerBox.setPadding(new Insets(10, 0, 10, 0));
+        
+        // Left: Conversation area
+        VBox conversationBox = createConversationArea();
+        
+        // Right: Reminders area
+        VBox reminderBox = createReminderArea();
+        
+        HBox.setHgrow(conversationBox, Priority.ALWAYS);
+        centerBox.getChildren().addAll(conversationBox, reminderBox);
+        
+        return centerBox;
+    }
+    
+    /**
+     * Create conversation area
+     */
+    private VBox createConversationArea() {
+        VBox box = new VBox(5);
+        
+        Label label = new Label("💬 Conversation");
+        label.setFont(Font.font("Arial", FontWeight.BOLD, 16));
+        
+        conversationArea = new TextArea();
+        conversationArea.setEditable(false);
+        conversationArea.setWrapText(true);
+        conversationArea.setFont(Font.font("Consolas", 12));
+        conversationArea.setPrefHeight(400);
+        conversationArea.setStyle("-fx-control-inner-background: #ffffff; -fx-border-color: #ddd; -fx-border-radius: 5;");
+        
+        VBox.setVgrow(conversationArea, Priority.ALWAYS);
+        box.getChildren().addAll(label, conversationArea);
+        
+        return box;
+    }
+    
+    /**
+     * Create reminder area
+     */
+    private VBox createReminderArea() {
+        VBox box = new VBox(5);
+        box.setPrefWidth(250);
+        
+        Label label = new Label("⏰ Reminders");
+        label.setFont(Font.font("Arial", FontWeight.BOLD, 16));
+        
+        reminderArea = new TextArea();
+        reminderArea.setEditable(false);
+        reminderArea.setWrapText(true);
+        reminderArea.setFont(Font.font("Arial", 11));
+        reminderArea.setPrefHeight(400);
+        reminderArea.setStyle("-fx-control-inner-background: #fffef0; -fx-border-color: #ddd; -fx-border-radius: 5;");
+        reminderArea.setText("No reminders yet");
+        
+        Button refreshButton = new Button("🔄 Refresh");
+        refreshButton.setOnAction(e -> refreshReminders());
+        refreshButton.setStyle("-fx-background-color: #4CAF50; -fx-text-fill: white;");
+        
+        VBox.setVgrow(reminderArea, Priority.ALWAYS);
+        box.getChildren().addAll(label, reminderArea, refreshButton);
+        
+        return box;
+    }
+    
+    /**
+     * Create input area
+     */
+    private VBox createInputArea() {
+        VBox box = new VBox(10);
+        box.setPadding(new Insets(10, 0, 0, 0));
+        
+        HBox inputBox = new HBox(10);
+        inputBox.setAlignment(Pos.CENTER);
+        
+        inputField = new TextField();
+        inputField.setPromptText("Type your command here...");
+        inputField.setFont(Font.font("Arial", 14));
+        inputField.setPrefHeight(40);
+        inputField.setStyle("-fx-border-color: #2196F3; -fx-border-radius: 5; -fx-padding: 5;");
+        
+        // Handle Enter key
+        inputField.setOnAction(e -> handleSendCommand());
+        
+        sendButton = new Button("📤 Send");
+        sendButton.setPrefHeight(40);
+        sendButton.setPrefWidth(100);
+        sendButton.setStyle("-fx-background-color: #2196F3; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+        sendButton.setOnAction(e -> handleSendCommand());
+        
+        voiceButton = new Button("🎤 Voice");
+        voiceButton.setPrefHeight(40);
+        voiceButton.setPrefWidth(100);
+        voiceButton.setStyle("-fx-background-color: #FF5722; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+        voiceButton.setOnAction(e -> handleVoiceCommand());
+        
+        HBox.setHgrow(inputField, Priority.ALWAYS);
+        inputBox.getChildren().addAll(inputField, sendButton, voiceButton);
+        
+        box.getChildren().add(inputBox);
+        
+        return box;
+    }
+    
+    /**
+     * Handle send command
+     */
+    private void handleSendCommand() {
+        String command = inputField.getText().trim();
+        if (!command.isEmpty()) {
+            inputField.clear();
+            processCommand(command);
+        }
+    }
+    
+    /**
+     * Handle voice command - Use VOSK for reliable offline recognition
+     */
+    private void handleVoiceCommand() {
+        if (!isListening) {
+            handleVoiceCommandWithVOSK();
+        }
+    }
+    
+    /**
+     * Use VOSK (Java - offline) - PRIMARY AND ONLY STT ENGINE
+     */
+    private void handleVoiceCommandWithVOSK() {
+        isListening = true;
+        voiceButton.setText("🔴 Listening...");
+        voiceButton.setStyle("-fx-background-color: #f44336; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+        updateStatus("�️ Listening... Speak now!", "#FF5722");
+        
+        addMessage("System", "� Listening for your command...", "#2196F3");
+        
+        // Start voice recognition in separate thread
+        new Thread(() -> {
+            String command = assistant.listenForCommand();
+            
+            Platform.runLater(() -> {
+                isListening = false;
+                voiceButton.setText("🎤 Voice");
+                voiceButton.setStyle("-fx-background-color: #FF5722; -fx-text-fill: white; -fx-font-size: 14; -fx-font-weight: bold;");
+                updateStatus("Ready", "#4CAF50");
+                
+                if (command != null && !command.isEmpty()) {
+                    processCommand(command);
+                } else {
+                    addMessage("System", "Could not recognize speech. Please try again.", "#f44336");
+                }
+            });
+        }).start();
+    }
+    
+    /**
+     * Process command through assistant
+     */
+    private void processCommand(String command) {
+        addMessage("You", command, "#2196F3");
+        
+        // Process in separate thread to avoid blocking UI
+        new Thread(() -> {
+            String response = assistant.processCommand(command);
+            
+            Platform.runLater(() -> {
+                addMessage("Assistant", response, "#4CAF50");
+                
+                // Refresh reminders if command was reminder-related
+                if (command.toLowerCase().contains("reminder")) {
+                    refreshReminders();
+                }
+                
+                updateStatus("Ready", "#4CAF50");
+            });
+        }).start();
+    }
+    
+    /**
+     * Add message to conversation
+     */
+    public void addMessage(String sender, String message, String color) {
+        Platform.runLater(() -> {
+            String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+            String formattedMessage = String.format("[%s] %s: %s\n", timestamp, sender, message);
+            conversationArea.appendText(formattedMessage);
+        });
+    }
+    
+    /**
+     * Update status label
+     */
+    public void updateStatus(String status, String color) {
+        Platform.runLater(() -> {
+            statusLabel.setText("Status: " + status);
+            statusLabel.setStyle("-fx-text-fill: white;");
+        });
+    }
+    
+    /**
+     * Update mode label
+     */
+    public void updateMode(String mode) {
+        Platform.runLater(() -> {
+            modeLabel.setText("Mode: " + mode);
+            if (mode.equals("ONLINE")) {
+                modeLabel.setTextFill(Color.LIGHTGREEN);
+            } else {
+                modeLabel.setTextFill(Color.YELLOW);
+            }
+            
+            // Update Web Speech API availability based on mode
+            checkWebSpeechAvailability();
+        });
+    }
+    
+    /**
+     * Refresh reminders display
+     */
+    public void refreshReminders() {
+        new Thread(() -> {
+            String reminders = assistant.getReminders();
+            Platform.runLater(() -> {
+                reminderArea.setText(reminders);
+            });
+        }).start();
+    }
+}

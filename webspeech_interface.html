@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🎤 Voice Assistant - WebSpeech API</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 30px;
+            padding: 50px;
+            box-shadow: 0 25px 80px rgba(0,0,0,0.3);
+            max-width: 700px;
+            width: 100%;
+            text-align: center;
+        }
+
+        h1 {
+            color: #667eea;
+            margin-bottom: 10px;
+            font-size: 36px;
+        }
+
+        .subtitle {
+            color: #666;
+            margin-bottom: 40px;
+            font-size: 18px;
+        }
+
+        .mic-container {
+            position: relative;
+            display: inline-block;
+            margin: 30px 0;
+        }
+
+        .mic-button {
+            width: 180px;
+            height: 180px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            color: white;
+            font-size: 70px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 15px 40px rgba(102, 126, 234, 0.5);
+            position: relative;
+            z-index: 1;
+        }
+
+        .mic-button:hover {
+            transform: scale(1.08);
+            box-shadow: 0 20px 50px rgba(102, 126, 234, 0.7);
+        }
+
+        .mic-button:active {
+            transform: scale(0.95);
+        }
+
+        .mic-button.listening {
+            background: linear-gradient(135deg, #f44336 0%, #e91e63 100%);
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% {
+                box-shadow: 0 0 0 0 rgba(244, 67, 54, 0.8);
+            }
+            50% {
+                box-shadow: 0 0 0 30px rgba(244, 67, 54, 0);
+            }
+        }
+
+        .status {
+            margin-top: 30px;
+            font-size: 22px;
+            color: #333;
+            min-height: 80px;
+            font-weight: 500;
+        }
+
+        .transcript {
+            margin-top: 30px;
+            padding: 25px;
+            background: #f5f5f5;
+            border-radius: 15px;
+            min-height: 120px;
+            font-size: 18px;
+            color: #333;
+            text-align: left;
+            border-left: 5px solid #667eea;
+        }
+
+        .partial {
+            color: #FF9800;
+            font-style: italic;
+        }
+
+        .final {
+            color: #4CAF50;
+            font-weight: bold;
+            font-size: 20px;
+        }
+
+        .error {
+            color: #f44336;
+            font-weight: bold;
+        }
+
+        .connection-status {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 12px 25px;
+            border-radius: 25px;
+            font-size: 15px;
+            font-weight: 600;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+        }
+
+        .connection-status.connected {
+            background: #4CAF50;
+            color: white;
+        }
+
+        .connection-status.disconnected {
+            background: #f44336;
+            color: white;
+        }
+
+        .confidence {
+            margin-top: 15px;
+            font-size: 16px;
+            color: #666;
+        }
+
+        .confidence-bar {
+            width: 100%;
+            height: 8px;
+            background: #e0e0e0;
+            border-radius: 10px;
+            margin-top: 10px;
+            overflow: hidden;
+        }
+
+        .confidence-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #4CAF50 0%, #8BC34A 100%);
+            transition: width 0.3s ease;
+            border-radius: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="connection-status" id="connectionStatus">Connecting...</div>
+
+    <div class="container">
+        <h1>🎤 Voice Assistant</h1>
+        <p class="subtitle">WebSpeech API - Professional Accuracy</p>
+
+        <div class="mic-container">
+            <button class="mic-button" id="micButton">
+                🎤
+            </button>
+        </div>
+
+        <div class="status" id="status">
+            Click the microphone to start speaking
+        </div>
+
+        <div class="transcript" id="transcript">
+            <div style="color: #999; font-style: italic;">Your speech will appear here...</div>
+        </div>
+
+        <div class="confidence" id="confidence" style="display: none;">
+            <div>Confidence: <span id="confidenceText">0%</span></div>
+            <div class="confidence-bar">
+                <div class="confidence-fill" id="confidenceFill" style="width: 0%;"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // WebSocket connection
+        const ws = new WebSocket('ws://localhost:8887');
+        const micButton = document.getElementById('micButton');
+        const status = document.getElementById('status');
+        const transcript = document.getElementById('transcript');
+        const connectionStatus = document.getElementById('connectionStatus');
+        const confidenceDiv = document.getElementById('confidence');
+        const confidenceText = document.getElementById('confidenceText');
+        const confidenceFill = document.getElementById('confidenceFill');
+
+        // Web Speech API
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        if (!SpeechRecognition) {
+            status.innerHTML = '<span class="error">❌ WebSpeech API not supported in this browser</span>';
+            micButton.disabled = true;
+        }
+
+        const recognition = new SpeechRecognition();
+
+        // OPTIMIZED CONFIGURATION
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.lang = 'en-US';
+        recognition.maxAlternatives = 5;
+
+        let isListening = false;
+
+        // WebSocket events
+        ws.onopen = () => {
+            console.log('✅ Connected to Java application');
+            connectionStatus.textContent = '✅ Connected';
+            connectionStatus.className = 'connection-status connected';
+        };
+
+        ws.onclose = () => {
+            console.log('🔌 Disconnected');
+            connectionStatus.textContent = '❌ Disconnected';
+            connectionStatus.className = 'connection-status disconnected';
+        };
+
+        ws.onerror = (error) => {
+            console.error('❌ WebSocket error:', error);
+        };
+
+        // Speech recognition events
+        recognition.onstart = () => {
+            isListening = true;
+            micButton.classList.add('listening');
+            micButton.textContent = '🔴';
+            status.textContent = '🎤 Listening... Speak now!';
+            status.style.color = '#f44336';
+            transcript.innerHTML = '<span class="partial">🎙️ Listening...</span>';
+            confidenceDiv.style.display = 'none';
+
+            ws.send(JSON.stringify({ type: 'started' }));
+        };
+
+        recognition.onresult = (event) => {
+            let partialTranscript = '';
+            let finalTranscript = '';
+            let confidence = 0;
+
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+                const result = event.results[i];
+                const text = result[0].transcript;
+                confidence = result[0].confidence;
+
+                if (result.isFinal) {
+                    finalTranscript += text;
+
+                    // Send to Java
+                    ws.send(JSON.stringify({
+                        type: 'final',
+                        text: text,
+                        confidence: confidence
+                    }));
+
+                    transcript.innerHTML = `<span class="final">✅ ${text}</span>`;
+                    status.textContent = `✅ Recognized successfully!`;
+                    status.style.color = '#4CAF50';
+
+                    // Show confidence
+                    confidenceDiv.style.display = 'block';
+                    const confidencePercent = (confidence * 100).toFixed(1);
+                    confidenceText.textContent = confidencePercent + '%';
+                    confidenceFill.style.width = confidencePercent + '%';
+
+                } else {
+                    partialTranscript += text;
+
+                    ws.send(JSON.stringify({
+                        type: 'partial',
+                        text: text
+                    }));
+
+                    transcript.innerHTML = `<span class="partial">📝 ${text}</span>`;
+                }
+            }
+        };
+
+        recognition.onerror = (event) => {
+            console.error('❌ Error:', event.error);
+
+            ws.send(JSON.stringify({
+                type: 'error',
+                error: event.error
+            }));
+
+            let errorMsg = 'Error: ' + event.error;
+            if (event.error === 'no-speech') {
+                errorMsg = '❌ No speech detected. Try again!';
+            } else if (event.error === 'not-allowed') {
+                errorMsg = '❌ Microphone permission denied!';
+            }
+
+            status.textContent = errorMsg;
+            status.style.color = '#f44336';
+            transcript.innerHTML = `<span class="error">${errorMsg}</span>`;
+
+            micButton.classList.remove('listening');
+            micButton.textContent = '🎤';
+            isListening = false;
+        };
+
+        recognition.onend = () => {
+            ws.send(JSON.stringify({ type: 'ended' }));
+
+            micButton.classList.remove('listening');
+            micButton.textContent = '🎤';
+            isListening = false;
+
+            if (!transcript.innerHTML.includes('✅')) {
+                status.textContent = 'Click microphone to try again';
+                status.style.color = '#666';
+            }
+        };
+
+        // Mic button click
+        micButton.addEventListener('click', () => {
+            if (isListening) {
+                recognition.stop();
+            } else {
+                try {
+                    recognition.start();
+                } catch (e) {
+                    console.error('Error:', e);
+                    status.textContent = '❌ Error starting recognition';
+                    status.style.color = '#f44336';
+                }
+            }
+        });
+
+        // Auto-start on page load
+        window.addEventListener('load', () => {
+            setTimeout(() => {
+                if (SpeechRecognition && ws.readyState === WebSocket.OPEN) {
+                    recognition.start();
+                }
+            }, 1500);
+        });
+    </script>
+</body>
+</html>

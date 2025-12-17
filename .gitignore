@@ -1,0 +1,66 @@
+# .gitignore for Hybrid Voice Assistant
+
+# Maven
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# Java
+*.class
+*.jar
+*.war
+*.ear
+*.log
+hs_err_pid*
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+*.swp
+*.swo
+*~
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+voice_assistant.db
+
+# VOSK Models (large files)
+models/
+*.zip
+
+# Logs
+logs/
+*.log
+voice_assistant.log
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Credentials
+credentials/
+*.json
+google-credentials.json
+
+# Build
+dist/
+build/
+out/
+
+# Testing
+test-output/
+*.tmp
